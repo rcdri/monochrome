@@ -94,6 +94,60 @@ describe('MusicAPI primary search and streaming integration', () => {
         expect(results.tracks.items[0].title).toBe('Apple Song');
     });
 
+    it('opens a cold Tracks autocomplete result with the title and artist already returned by search', async () => {
+        const track = {
+            id: '154014574633291776',
+            tracksTrackId: '154014574633291776',
+            title: 'Beautiful Things',
+            artist: { name: 'Benson Boone' },
+        };
+        const items = [
+            { kind: 'term', searchTerm: 'Beautiful' },
+            { kind: 'song', track },
+        ];
+        vi.spyOn(api.tracksStreamerAPI, 'suggestions').mockResolvedValueOnce(items);
+        await expect(api.searchSuggestions('Beautiful')).resolves.toEqual(items);
+        const metadata = vi.fn();
+        api.tidalAPI.getTrackMetadata = metadata;
+        await expect(api.getTrackMetadata(track.id)).resolves.toEqual(track);
+        expect(metadata).not.toHaveBeenCalled();
+    });
+
+    it('tries Apple when Tracks suggestions contain no songs and remembers the returned metadata', async () => {
+        const term = { kind: 'term', searchTerm: 'Beautiful' };
+        const track = { provider: 'apple', id: 'apple:track:42', appleMusicId: '42', title: 'Beautiful' };
+        const items = [term, { kind: 'song', track }];
+        vi.spyOn(api.tracksStreamerAPI, 'suggestions').mockResolvedValueOnce([term]);
+        vi.spyOn(api.appleMusicSearchAPI, 'suggestions').mockResolvedValueOnce(items);
+        const fetchTrack = vi.spyOn(api.appleMusicSearchAPI, 'track');
+        await expect(api.searchSuggestions('Beautiful')).resolves.toEqual(items);
+        await expect(api.getTrackMetadata('42', 'apple')).resolves.toEqual(track);
+        expect(fetchTrack).not.toHaveBeenCalled();
+    });
+
+    it('preserves a Tracks query suggestion when the secondary provider is unavailable', async () => {
+        const items = [{ kind: 'term', searchTerm: 'Beautiful' }];
+        vi.spyOn(api.tracksStreamerAPI, 'suggestions').mockResolvedValueOnce(items);
+        vi.spyOn(api.appleMusicSearchAPI, 'suggestions').mockRejectedValueOnce(new Error('offline'));
+        await expect(api.searchSuggestions('Beautiful')).resolves.toEqual(items);
+    });
+
+    it('does not send an aborted search to the secondary provider', async () => {
+        const error = new DOMException('Request cancelled', 'AbortError');
+        vi.spyOn(api.tracksStreamerAPI, 'suggestions').mockRejectedValueOnce(error);
+        const fallback = vi.spyOn(api.appleMusicSearchAPI, 'suggestions');
+        await expect(api.searchSuggestions('Beautiful')).rejects.toBe(error);
+        expect(fallback).not.toHaveBeenCalled();
+    });
+
+    it('preserves existing bare Tracks links when there is no session cache', async () => {
+        await expect(api.getTrackMetadata('154014574633291776')).resolves.toMatchObject({
+            tracksTrackId: '154014574633291776',
+            url: 'https://tracks.monochrome.st/track/154014574633291776',
+            provider: 'tracks',
+        });
+    });
+
     it('uses tracksStreamerAPI as primary streaming for any track', async () => {
         const resolveSpy = vi.spyOn(api.tracksStreamerAPI, 'resolveTrackStream').mockResolvedValueOnce({
             url: 'https://tracks.monochrome.st/track/101',

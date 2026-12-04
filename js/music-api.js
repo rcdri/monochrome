@@ -220,19 +220,30 @@ export class MusicAPI {
     }
 
     async searchSuggestions(query, options = {}) {
+        let tracksSuggestions = [];
         try {
-            const suggestions = await this.tracksStreamerAPI.suggestions(query, options);
-            if (suggestions && suggestions.length > 0) return suggestions;
+            tracksSuggestions = (await this.tracksStreamerAPI.suggestions(query, options)) || [];
+            const tracks = tracksSuggestions
+                .filter((suggestion) => suggestion.kind === 'song' && suggestion.track?.tracksTrackId)
+                .map((suggestion) => suggestion.track);
+            if (tracks.length > 0) {
+                this.cacheTracks(tracks);
+                return tracksSuggestions;
+            }
         } catch (error) {
             if (error.name === 'AbortError') throw error;
             if (import.meta.env.DEV) console.warn('[searchSuggestions] Tracks Streamer unavailable', error);
         }
         try {
-            return await this.appleMusicSearchAPI.suggestions(query, options);
+            const suggestions = (await this.appleMusicSearchAPI.suggestions(query, options)) || [];
+            this.cacheAppleTracks(
+                suggestions.filter((suggestion) => suggestion.kind === 'song').map(({ track }) => track)
+            );
+            return suggestions.length ? suggestions : tracksSuggestions;
         } catch (error) {
             if (error.name === 'AbortError') throw error;
             if (import.meta.env.DEV) console.warn('[search] Apple Music suggestions unavailable', error);
-            return [];
+            return tracksSuggestions;
         }
     }
 
@@ -285,8 +296,9 @@ export class MusicAPI {
         return api.getTrack(cleanId, quality);
     }
 
-    async getTrackMetadata(id) {
-        if (this.isTracksId(id, 'track') || this.isTracksId(id)) {
+    async getTrackMetadata(id, provider = null) {
+        const isNativeTracksId = !provider && /^\d{17,20}$/.test(String(id));
+        if (this.isTracksId(id, 'track', provider) || this.isTracksId(id) || isNativeTracksId) {
             const cached = this.getCachedTracksTrack(id);
             if (cached) return cached;
             const tracksId = this.getTracksId(id, 'track');
@@ -307,7 +319,7 @@ export class MusicAPI {
         }
         const tracksTrack = this.getCachedTracksTrack(id);
         if (tracksTrack) return tracksTrack;
-        if (this.isAppleId(id, 'track') || this.isAppleId(id, 'video') || this.isAppleId(id)) {
+        if (this.isAppleId(id, 'track', provider) || this.isAppleId(id, 'video') || this.isAppleId(id)) {
             const cached = this.getCachedAppleTrack(id);
             if (cached) return cached;
             const appleTrack = await this.appleMusicSearchAPI.track(id);
