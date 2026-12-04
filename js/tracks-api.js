@@ -625,21 +625,11 @@ export class TracksStreamerAPI {
         const cleanQuery = (query || '').trim();
         if (!cleanQuery) return [];
 
-        try {
-            const results = await this.searchTracks(cleanQuery, {
-                limit: options.limit || 8,
-                signal: options.signal,
-            });
-            return extractTracksSuggestions(results.items, cleanQuery);
-        } catch {
-            return [
-                {
-                    kind: 'term',
-                    searchTerm: cleanQuery,
-                    displayTerm: cleanQuery,
-                },
-            ];
-        }
+        const results = await this.searchTracks(cleanQuery, {
+            limit: options.limit || 8,
+            signal: options.signal,
+        });
+        return extractTracksSuggestions(results.items, cleanQuery);
     }
 
     /**
