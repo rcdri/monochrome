@@ -9,7 +9,7 @@ import {
     normalizeAppleArtist,
     normalizeAppleSearchResults,
 } from './apple-music-api.js';
-import { TracksStreamerAPI, tracksStreamerAPI, normalizeTracksSearchResults } from './tracks-api.js';
+import { TRACKS_API_BASE_URL, tracksStreamerAPI } from './tracks-api.js';
 import { getCommunityPlaylist } from './community-playlists.js';
 
 /**
@@ -501,8 +501,9 @@ export class MusicAPI {
             return stream;
         }
 
-        const cleanId = this.getTracksId(id);
-        return this.tracksStreamerAPI.getStreamUrl(cleanId, quality, { track });
+        throw Object.assign(new Error('No playable version of this track was found.'), {
+            code: 'NO_PLAYABLE_MATCH',
+        });
     }
 
     usesSingleUsePlaybackUrls() {
@@ -816,21 +817,45 @@ export class MusicAPI {
         const appleSeeds = tracks.filter(
             (track) => track?.provider === 'apple' || this.isAppleId(track?.id) || this.getCachedAppleTrack(track?.id)
         );
-        const tidalSeeds = tracks.filter((track) => !appleSeeds.includes(track));
-        const canFallbackToTidal = tidalSeeds.length > 0;
-        const [appleTracks, tidalTracks] = await Promise.all([
+        const tracksSeeds = tracks.filter(
+            (track) =>
+                !appleSeeds.includes(track) &&
+                (track?.provider === 'tracks' ||
+                    this.isTracksId(track?.id, 'track') ||
+                    this.getCachedTracksTrack(track?.id))
+        );
+        const tidalSeeds = tracks.filter((track) => !appleSeeds.includes(track) && !tracksSeeds.includes(track));
+        const artistIds = [
+            ...new Set(
+                tracksSeeds
+                    .flatMap((track) => (track.artists?.length ? track.artists : [track.artist]))
+                    .map((artist) => artist?.tracksArtistId || artist?.artistId || artist?.id)
+                    .filter(Boolean)
+            ),
+        ].slice(0, 3);
+        const hasAlternativeSeeds = tidalSeeds.length > 0 || artistIds.length > 0;
+        const [appleTracks, tidalTracks, tracksArtistTracks] = await Promise.all([
             appleSeeds.length
                 ? this.appleMusicSearchAPI
                       .recommendedTracks(appleSeeds, limit, {
                           skipCache: options.skipCache || options.refresh,
-                          retryOnRateLimit: !canFallbackToTidal,
+                          retryOnRateLimit: !hasAlternativeSeeds,
                       })
                       .catch((error) => {
-                          if (error.status === 429 && canFallbackToTidal) return [];
+                          if (error.status === 429 && hasAlternativeSeeds) return [];
                           throw error;
                       })
                 : [],
             tidalSeeds.length ? this.tidalAPI.getRecommendedTracksForPlaylist(tidalSeeds, limit, options) : [],
+            Promise.all(
+                artistIds.map(async (id) => {
+                    const artist = await this.getArtist(id, 'tracks').catch((error) => {
+                        console.warn('Could not load Tracks artist for recommendations:', error);
+                        return null;
+                    });
+                    return (artist?.tracks || []).filter((track) => !track.isUnavailable);
+                })
+            ).then((results) => results.flat()),
         ]);
         this.cacheAppleTracks(appleTracks);
         const excluded = new Set([
@@ -838,9 +863,14 @@ export class MusicAPI {
             ...Array.from(options.knownTrackIds || [], (id) => String(id)),
         ]);
         const combined = [];
-        for (let index = 0; index < Math.max(appleTracks.length, tidalTracks.length); index += 1) {
+        for (
+            let index = 0;
+            index < Math.max(appleTracks.length, tidalTracks.length, tracksArtistTracks.length);
+            index += 1
+        ) {
             if (appleTracks[index]) combined.push(appleTracks[index]);
             if (tidalTracks[index]) combined.push(tidalTracks[index]);
+            if (tracksArtistTracks[index]) combined.push(tracksArtistTracks[index]);
         }
         const seen = new Set();
         return combined

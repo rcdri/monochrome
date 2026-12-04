@@ -118,6 +118,41 @@ describe('MusicAPI primary search and streaming integration', () => {
         expect(streamInfo.provider).toBe('monochrome');
     });
 
+    it('does not invent a Tracks endpoint URL for an unresolved foreign track', async () => {
+        const resolve = vi.spyOn(api.tracksStreamerAPI, 'resolveTrackStream').mockResolvedValueOnce(null);
+        const getStream = vi.spyOn(api.tracksStreamerAPI, 'getStreamUrl');
+        try {
+            await expect(
+                api.getStreamUrl('apple:123', 'LOSSLESS', { track: { provider: 'apple' } })
+            ).rejects.toMatchObject({
+                code: 'NO_PLAYABLE_MATCH',
+            });
+            expect(getStream).not.toHaveBeenCalled();
+        } finally {
+            resolve.mockRestore();
+            getStream.mockRestore();
+        }
+    });
+
+    it('uses the existing Tracks artist lookup rather than sending Tracks IDs to TIDAL', async () => {
+        const seed = { id: 'tracks:track:101', provider: 'tracks', artists: [{ tracksArtistId: '201' }] };
+        const other = { id: 'tracks:track:102', provider: 'tracks' };
+        const artist = vi.spyOn(api, 'getArtist').mockResolvedValueOnce({ tracks: [seed, other, other] });
+        const tidal = vi.fn();
+        api.tidalAPI.getRecommendedTracksForPlaylist = tidal;
+        const results = await api.getRecommendedTracksForPlaylist([seed]);
+        expect(artist).toHaveBeenCalledWith('201', 'tracks');
+        expect(tidal).not.toHaveBeenCalled();
+        expect(results).toEqual([other]);
+    });
+
+    it('can open an uncached Tracks ID without a missing URL constant', async () => {
+        await expect(api.getTrackMetadata('tracks:track:101')).resolves.toMatchObject({
+            tracksTrackId: '101',
+            url: 'https://tracks.monochrome.st/track/101',
+        });
+    });
+
     it('fetches albums via tracksStreamerAPI when id has tracks prefix or provider', async () => {
         const mockAlbum = {
             album: {

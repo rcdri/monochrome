@@ -79,7 +79,7 @@ export const apiSettings = {
             }
 
             if (!data) {
-                console.error('Failed to load instances from all uptime APIs:', fetchError);
+                if (fetchError) console.warn('Instance discovery failed; using built-in defaults:', fetchError);
                 this.defaultInstances = {
                     api: [{ url: 'https://tracks.monochrome.st', version: '2.10' }],
                     streaming: [],

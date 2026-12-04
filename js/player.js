@@ -30,6 +30,7 @@ import { db } from './db.js';
 import { getProxyUrl } from './proxy-utils.js';
 import { getReplayGainScale } from './replay-gain.js';
 import { waveformGenerator } from './waveform.js';
+import { playWithTimeout, watchForBufferingStall } from './playback-health.js';
 
 import { SVG_CLOCK, SVG_ATMOS, SVG_TRIANGLE_ALERT, SVG_PLAY, SVG_PAUSE } from './icons.js';
 import { UIRenderer } from './ui.js';
@@ -85,6 +86,7 @@ export class Player {
         this.isFallbackInProgress = false;
         this.autoplayBlocked = false;
         this.isLoadingTrack = false;
+        this.pendingPlaybackStarts = new WeakMap();
         this.isIOS = isIos;
         this.isPwa =
             typeof window !== 'undefined' &&
@@ -131,6 +133,18 @@ export class Player {
         this.audioElements.forEach((element) => {
             element.addEventListener('canplay', () => {
                 if (this.activeElement === element) this.applyAudioEffects();
+            });
+            watchForBufferingStall(element, {
+                isCurrent: () =>
+                    this.activeElement === element && !this.isLoadingTrack && document.visibilityState !== 'hidden',
+                onTimeout: () => {
+                    element.pause();
+                    this.notifyPlaybackError(
+                        Object.assign(new Error('Audio stopped buffering. Press Play to retry.'), {
+                            code: 'PLAYBACK_TIMEOUT',
+                        })
+                    );
+                },
             });
         });
         if (this.video) {
@@ -233,7 +247,6 @@ export class Player {
                 bufferingGoal: 30,
                 rebufferingGoal: 2,
                 bufferBehind: 30,
-                jumpLargeGaps: true,
             },
             abr: {
                 enabled: true,
@@ -1667,7 +1680,11 @@ export class Player {
                 return;
             }
 
-            if (this.quality === 'HI_RES_LOSSLESS' && !this.isFallbackRetry) {
+            if (
+                this.quality === 'HI_RES_LOSSLESS' &&
+                !this.isFallbackRetry &&
+                !['NO_PLAYABLE_MATCH', 'PLAYBACK_TIMEOUT'].includes(error?.code)
+            ) {
                 this.isFallbackRetry = true;
                 const originalQuality = this.quality;
                 this.quality = 'LOSSLESS';
@@ -1687,11 +1704,7 @@ export class Player {
             }
 
             console.error(`Could not play track: ${trackTitle}`, error);
-            if (error?.code === 'UNSUPPORTED_PLAYBACK_CODEC' || error?.code === 'STRICT_QUALITY_UNAVAILABLE') {
-                import('./downloads.js')
-                    .then(({ showNotification }) => showNotification(error.message))
-                    .catch(() => {});
-            }
+            this.notifyPlaybackError(error);
         } finally {
             if (this.playbackSequence === currentSequence) {
                 this.setLoadingState(false);
@@ -2466,6 +2479,10 @@ export class Player {
         if (el.paused) {
             this.safePlay(el).catch(async (e) => {
                 if (e.name === 'NotAllowedError' || e.name === 'AbortError') return;
+                if (e.code === 'PLAYBACK_TIMEOUT') {
+                    this.notifyPlaybackError(e);
+                    return;
+                }
                 console.error('Play failed, reloading track:', e);
                 if (this.currentTrack) {
                     await this.playTrackFromQueue(0, 0);
@@ -3158,17 +3175,44 @@ export class Player {
         });
     }
 
+    notifyPlaybackError(error) {
+        const message = [
+            'UNSUPPORTED_PLAYBACK_CODEC',
+            'STRICT_QUALITY_UNAVAILABLE',
+            'NO_PLAYABLE_MATCH',
+            'PLAYBACK_TIMEOUT',
+        ].includes(error?.code)
+            ? error.message
+            : 'Could not play this track. Press Play to retry or try another track.';
+        import('./downloads.js').then(({ showNotification }) => showNotification(message)).catch(console.error);
+    }
+
     async safePlay(element = this.activeElement) {
+        this.pendingPlaybackStarts.get(element)?.abort();
+        const controller = new AbortController();
+        const sequence = this.playbackSequence;
+        this.pendingPlaybackStarts.set(element, controller);
         try {
-            await element.play();
+            await playWithTimeout(element, {
+                signal: controller.signal,
+                onTimeout: () => {
+                    if (this.playbackSequence === sequence) element.pause();
+                },
+            });
+            if (this.playbackSequence !== sequence || controller.signal.aborted) return false;
             this.autoplayBlocked = false;
             return true;
         } catch (error) {
-            if (error && (error.name === 'NotAllowedError' || error.name === 'AbortError')) {
+            if (this.playbackSequence !== sequence || controller.signal.aborted) return false;
+            if (error?.name === 'NotAllowedError' || error?.name === 'AbortError') {
                 this.autoplayBlocked = true;
                 return false;
             }
             throw error;
+        } finally {
+            if (this.pendingPlaybackStarts.get(element) === controller) {
+                this.pendingPlaybackStarts.delete(element);
+            }
         }
     }
 

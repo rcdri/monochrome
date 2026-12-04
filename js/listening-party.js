@@ -6,7 +6,7 @@ import { getTrackArtists, escapeHtml } from './utils.js';
 import { audioContextManager } from './audio-context.js';
 import { showNotification } from './downloads.js';
 import { SVG_PAUSE } from './icons.js';
-import { PartySocketClient } from './party-socket.js';
+import { PartyConnectionError, PartySocketClient } from './party-socket.js';
 
 export const LISTENING_PARTIES_DISABLED_MESSAGE =
     'Listening parties are temporarily unavailable. Please try again later.';
@@ -194,7 +194,10 @@ export class ListeningPartyManager {
         } catch (e) {
             console.error('Create error:', e);
             this._closeSocket();
-            await Modal.alert('Error', 'Failed to create the party. Please try again.');
+            await Modal.alert(
+                'Could not create party',
+                e instanceof PartyConnectionError ? e.message : 'The party could not be created. Please try again.'
+            );
         }
     }
 
