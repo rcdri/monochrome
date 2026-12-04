@@ -1,5 +1,12 @@
 import { AUTH_BASE_URL } from './accounts/config.js';
 
+export class PartyConnectionError extends Error {
+    constructor() {
+        super('Could not connect to the listening party server.');
+        this.name = 'PartyConnectionError';
+    }
+}
+
 function getPartySocketUrl() {
     if (window.__PARTY_WS_URL__) return window.__PARTY_WS_URL__;
     const url = new URL(AUTH_BASE_URL);
@@ -27,7 +34,7 @@ export class PartySocketClient {
             const socket = new WebSocket(getPartySocketUrl());
             this.socket = socket;
             let settled = false;
-            const fail = (message) => {
+            const fail = () => {
                 if (settled) return;
                 settled = true;
                 try {
@@ -38,9 +45,9 @@ export class PartySocketClient {
                 clearTimeout(connectTimeout);
                 this.connected = null;
                 this.socket = null;
-                reject(new Error(message));
+                reject(new PartyConnectionError());
             };
-            const connectTimeout = setTimeout(() => fail('Could not connect to the listening party server.'), 8000);
+            const connectTimeout = setTimeout(fail, 8000);
 
             socket.onopen = () => {
                 if (settled) return;
@@ -51,12 +58,12 @@ export class PartySocketClient {
             };
 
             socket.onerror = () => {
-                fail('Could not connect to the listening party server.');
+                fail();
             };
 
             socket.onclose = () => {
                 if (!settled) {
-                    fail('Could not connect to the listening party server.');
+                    fail();
                     return;
                 }
                 this.connected = null;

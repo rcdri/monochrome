@@ -187,8 +187,9 @@ async function getCurrentSession() {
         return getSessionFromBearerToken();
     }
 
-    const { data: session } = await authClient.getSession();
+    const { data: session, error } = await authClient.getSession();
     if (session?.user) return session;
+    if (error && error.status !== 401) throw new Error(error.message || 'Account service is unavailable');
 
     return getSessionFromBearerToken();
 }
@@ -198,6 +199,7 @@ export class AuthManager {
         this.user = null;
         this.authListeners = [];
         this.authRefreshId = 0;
+        this.sessionCheckFailed = false;
         this.setupNativeOAuthListener().catch(console.error);
         this.init().catch(console.error);
     }
@@ -237,6 +239,7 @@ export class AuthManager {
         const refreshId = ++this.authRefreshId;
         const applyUser = (user) => {
             if (refreshId !== this.authRefreshId) return false;
+            this.sessionCheckFailed = false;
             this.setUser(user);
             return true;
         };
@@ -247,7 +250,8 @@ export class AuthManager {
         } catch (error) {
             if (refreshId !== this.authRefreshId) return;
             console.warn('Session check failed:', error);
-            this.setUser(null);
+            this.sessionCheckFailed = true;
+            this.updateUI(this.user);
         }
     }
 
@@ -445,7 +449,13 @@ export class AuthManager {
             if (emailToggleBtn) emailToggleBtn.style.display = 'none';
             if (githubBtn) githubBtn.style.display = 'none';
             if (discordBtn) discordBtn.style.display = 'none';
-            if (statusText) statusText.textContent = user ? `Signed in as ${user.email}` : 'Signed in';
+            if (statusText) {
+                statusText.textContent = this.sessionCheckFailed
+                    ? 'Could not verify the account session.'
+                    : user
+                      ? `Signed in as ${user.email}`
+                      : 'Signed in';
+            }
 
             const accountPage = document.getElementById('page-account');
             if (accountPage) {
@@ -480,7 +490,11 @@ export class AuthManager {
             if (emailToggleBtn) emailToggleBtn.style.display = 'none';
             if (githubBtn) githubBtn.style.display = 'none';
             if (discordBtn) discordBtn.style.display = 'none';
-            if (statusText) statusText.textContent = `Signed in as ${user.email}`;
+            if (statusText) {
+                statusText.textContent = this.sessionCheckFailed
+                    ? 'Could not verify your session. Your current account is still selected.'
+                    : `Signed in as ${user.email}`;
+            }
         } else {
             connectBtn.textContent = 'Connect with Google';
             connectBtn.classList.remove('danger');
@@ -496,7 +510,11 @@ export class AuthManager {
                 discordBtn.style.display = 'inline-block';
                 discordBtn.onclick = () => this.signInWithDiscord();
             }
-            if (statusText) statusText.textContent = 'Sync your library across devices';
+            if (statusText) {
+                statusText.textContent = this.sessionCheckFailed
+                    ? 'Could not verify the account session.'
+                    : 'Sync your library across devices';
+            }
         }
     }
 }

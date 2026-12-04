@@ -35,7 +35,6 @@ import { db } from './db.js';
 import { getVibrantColorFromImage } from './vibrant-color.js';
 import { syncManager } from './accounts/pocketbase.js';
 import { authManager } from './accounts/auth.js';
-import { AUTH_BASE_URL } from './accounts/config.js';
 import { areListeningPartiesDisabled, partyManager } from './listening-party.js';
 import { Visualizer } from './visualizer.js';
 import { audioContextManager } from './audio-context.js';
@@ -100,7 +99,6 @@ import {
     SVG_SHUFFLE,
     SVG_VIDEO,
     SVG_LEFT_ARROW,
-    SVG_RIGHT_ARROW,
     SVG_CLOCK,
     SVG_SEARCH,
     SVG_CHECKBOX,
@@ -2715,8 +2713,7 @@ export class UIRenderer {
         const activeParty = document.getElementById('parties-active-party');
         const returnBtn = document.getElementById('parties-return-btn');
 
-        const authServerAvailable = await this.checkPartiesServerAvailable();
-        if (areListeningPartiesDisabled() || !authServerAvailable) {
+        if (areListeningPartiesDisabled()) {
             if (disabledNotice) disabledNotice.style.display = 'block';
             if (hostControls) hostControls.style.display = 'none';
             if (authRequired) authRequired.style.display = 'none';
@@ -2740,23 +2737,6 @@ export class UIRenderer {
         } else {
             if (authRequired) authRequired.style.display = 'block';
             if (loginBtn) loginBtn.onclick = () => navigate('/account');
-        }
-    }
-
-    async checkPartiesServerAvailable() {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 3000);
-        try {
-            const response = await fetch(`${AUTH_BASE_URL}/health`, {
-                credentials: 'include',
-                cache: 'no-store',
-                signal: controller.signal,
-            });
-            return response.ok;
-        } catch (_e) {
-            return false;
-        } finally {
-            clearTimeout(timeout);
         }
     }
 
@@ -7702,12 +7682,6 @@ export class UIRenderer {
     async renderTrackPage(trackId, provider = null) {
         await this.showPage('track');
 
-        document.body.classList.add('sidebar-collapsed');
-        const toggleBtn = document.getElementById('sidebar-toggle');
-        if (toggleBtn) {
-            toggleBtn.innerHTML = SVG_RIGHT_ARROW(20);
-        }
-
         const imageEl = document.getElementById('track-detail-image');
         const titleEl = document.getElementById('track-detail-title');
         const artistEl = document.getElementById('track-detail-artist');
@@ -7855,9 +7829,15 @@ export class UIRenderer {
 
             artistEl.innerHTML = getTrackArtistsHTML(track);
 
-            if (track.album) {
-                albumEl.innerHTML = `<a href="/album/${track.album.id}">${escapeHtml(track.album.title)}</a>`;
-            }
+            const renderAlbumLink = (title) => {
+                albumEl.replaceChildren();
+                if (!track.album?.id) return;
+                const link = document.createElement('a');
+                link.href = `/album/${encodeURIComponent(track.album.id)}`;
+                link.textContent = title?.trim() || 'View album';
+                albumEl.append(link);
+            };
+            renderAlbumLink(track.album?.title);
 
             if (track.album?.releaseDate) {
                 const date = new Date(track.album.releaseDate);
@@ -7886,6 +7866,9 @@ export class UIRenderer {
             if (this.currentPage !== 'track' || this.currentTrackPageId !== track.id) return;
 
             const albumTracks = albumResult.status === 'fulfilled' ? albumResult.value?.tracks || [] : [];
+            if (albumResult.status === 'fulfilled' && !track.album?.title?.trim() && albumResult.value?.album?.title) {
+                renderAlbumLink(albumResult.value.album.title);
+            }
             if (albumResult.status === 'rejected') {
                 console.warn('Failed to load more tracks from album:', albumResult.reason);
             } else if (albumTracks.length > 0) {
